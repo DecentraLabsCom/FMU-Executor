@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from app.fmi_ls_dae import parse_fmi_ls_dae_manifest
+from app.fmi3_clock_scheduler import Fmi3InputClockSchedule
+from app.fmi_ls_dae import MAX_EQUATIONS, Fmi3DaeIntegrator, parse_fmi_ls_dae_manifest
 
 
 NS = "http://fmi-standard.org/fmi-ls-manifest"
@@ -124,3 +127,135 @@ def test_dae_manifest_event_indicator_count_must_match_model_description():
     model_description.numberOfEventIndicators = 0
     with pytest.raises(ValueError, match="EventIndicator declarations do not match"):
         parse_fmi_ls_dae_manifest(_manifest(), model_description)
+
+
+def test_dae_manifest_matches_residual_arrays_to_resolved_structural_dimensions():
+    model = _model_description()
+    channels = SimpleNamespace(name="channels", valueReference=9, type="UInt64", causality="structuralParameter", start=2)
+    model.modelVariables.append(channels)
+    variables = {item.name: item for item in model.modelVariables}
+    variables["z"].dimensions = [
+        SimpleNamespace(start=2),
+        SimpleNamespace(variable=SimpleNamespace(start=3)),
+        SimpleNamespace(valueReference=9),
+    ]
+    variables["res"].shape = (3, 4)
+    definition = parse_fmi_ls_dae_manifest(_manifest(), model)
+    assert definition.algebraic_value_references == (4,)
+    assert definition.residual_value_references == (7,)
+
+    channels.start = 3
+    with pytest.raises(ValueError, match="must contain the same number of values"):
+        parse_fmi_ls_dae_manifest(_manifest(), model)
+
+
+@pytest.mark.parametrize(("dimension", "message"), [
+    (SimpleNamespace(valueReference=99), "unresolved dimension"),
+    (SimpleNamespace(start=True), "invalid dimension"),
+    (SimpleNamespace(start=2.5), "invalid dimension"),
+    (SimpleNamespace(start=MAX_EQUATIONS + 1), "equation count exceeds"),
+])
+def test_dae_manifest_refuses_unusable_algebraic_dimensions(dimension, message):
+    model = _model_description()
+    algebraic = next(variable for variable in model.modelVariables if variable.name == "z")
+    algebraic.dimensions = [dimension]
+    with pytest.raises(ValueError, match=message):
+        parse_fmi_ls_dae_manifest(_manifest(), model)
+
+
+@pytest.fixture
+def clocked_dae():
+    output_clock = SimpleNamespace(name="resultTick", valueReference=10, type="Clock", causality="output")
+    local_clock = SimpleNamespace(name="solverTick", valueReference=11, type="Clock", causality="local")
+    input_clock = SimpleNamespace(name="request", valueReference=20, type="Clock", causality="input")
+    levels = SimpleNamespace(name="levels", valueReference=12, clocks=[output_clock], type="Float64", shape=(2,))
+    status = SimpleNamespace(name="status", valueReference=13, clocks=[input_clock], type="Enumeration")
+    label = SimpleNamespace(name="label", valueReference=14, clocks=[local_clock], type="String")
+    history = SimpleNamespace(name="history", valueReference=15, clocks=[local_clock], type="Float32")
+    variables = [output_clock, local_clock, input_clock, levels, status, label, history]
+    slave = Mock(spec=["getClock", "getFloat64", "getInt64", "getString"])
+
+    def make_integrator():
+        # Exercise the FMI event layer independently of IDAS's numeric solver.
+        dae = Fmi3DaeIntegrator.__new__(Fmi3DaeIntegrator)
+        dae._fmu = slave
+        dae._model_description = SimpleNamespace(modelVariables=variables)
+        dae._variables_by_reference = {variable.valueReference: variable for variable in variables}
+        dae._clock_schedules = [
+            Fmi3InputClockSchedule(20, "fixed", 0.5, 0.0, 1.5, 1.0, has_ticked=True),
+            Fmi3InputClockSchedule(30, "countdown", None, 0.0, None, 0.0),
+        ]
+        dae._output_clock_variables = [output_clock]
+        dae._clocked_output_variables = [levels, status, label]
+        dae._clocked_state_variables = [history]
+        dae._next_event_time_defined = True
+        dae._next_event_time = 2.0
+        dae._clocked_output_cache = {}
+        dae._pending_event_outputs = {}
+        return dae
+
+    return make_integrator, slave
+
+
+def test_dae_bound_values_follow_both_local_and_output_clocks_and_survive_solver_restart(clocked_dae):
+    make_integrator, slave = clocked_dae
+    dae = make_integrator()
+    active = {10: True, 11: True}
+    slave.getClock.side_effect = lambda references: [active[reference] for reference in references]
+    slave.getFloat64.return_value = [0.25, 3.5]
+    slave.getInt64.return_value = [2]
+    slave.getString.return_value = ["ready"]
+
+    dae._capture_event_outputs({20})
+
+    slave.getFloat64.assert_called_once_with([12], nValues=2)
+    slave.getInt64.assert_called_once_with([13])
+    slave.getString.assert_called_once_with([14])
+    assert dae.take_event_outputs() == {"resultTick": True, "levels": [0.25, 3.5], "status": 2, "label": "ready"}
+    active.update({10: False, 11: False})
+    dae._capture_event_outputs(set())
+    assert dae.take_event_outputs() == {"resultTick": False}
+    assert dae.clocked_output_cache() == {"levels": [0.25, 3.5], "status": 2, "label": "ready"}
+    assert slave.getFloat64.call_count == slave.getString.call_count == 1
+
+    recovered = make_integrator()
+    recovered._clock_schedules[0].next_time = 2.5
+    recovered.restore_event_schedule(dae.snapshot_event_schedule(), current_time=1.0)
+    assert recovered.snapshot_event_schedule() == dae.snapshot_event_schedule()
+    assert recovered._next_time_event() == 1.5
+    assert recovered.take_event_outputs() == {}
+
+
+@pytest.mark.parametrize(("path", "value", "message"), [
+    (("nextEventTimeDefined",), 1, "invalid DAE event metadata"),
+    (("nextEventTime",), "later", "invalid DAE event time"),
+    (("nextEventTime",), 0.99, "DAE event before"),
+    (("clockSchedules",), [], "invalid DAE clock metadata"),
+    (("clockSchedules", 0), None, "invalid DAE clock metadata"),
+    (("clockSchedules", 0, "valueReference"), True, "invalid DAE clock reference"),
+    (("clockSchedules", 0, "valueReference"), 300, "invalid DAE clock reference"),
+    (("clockSchedules", 0, "intervalVariability"), "changing", "configuration does not match"),
+    (("clockSchedules", 0, "interval"), "0.5", "invalid DAE clock interval"),
+    (("clockSchedules", 0, "shift"), float("inf"), "invalid DAE clock shift"),
+    (("clockSchedules", 0, "hasTicked"), 1, "invalid DAE clock tick"),
+    (("clockSchedules", 0, "nextTime"), 0.5, "DAE clock before"),
+    (("clockSchedules", 0, "lastTickTime"), 1.25, "DAE clock tick after"),
+    (("clockedOutputCache",), [], "invalid DAE clocked output metadata"),
+    (("clockedOutputCache",), {"missing": 42}, "unknown DAE clocked output"),
+    (("clockedOutputCache",), {"levels": 42}, "invalid DAE clocked output array"),
+    (("clockedOutputCache",), {"levels": [42]}, "invalid DAE clocked output size"),
+    (("clockedOutputCache",), {"status": "invalid"}, "invalid DAE clocked output value"),
+])
+def test_dae_checkpoint_rejects_inconsistent_event_and_clock_state(clocked_dae, path, value, message):
+    make_integrator, _slave = clocked_dae
+    dae = make_integrator()
+    valid = dae.snapshot_event_schedule()
+    invalid = deepcopy(valid)
+    parent = invalid
+    for key in path[:-1]:
+        parent = parent[key]
+    parent[path[-1]] = value
+
+    with pytest.raises(ValueError, match=message):
+        dae.restore_event_schedule(invalid, current_time=1.0)
+    assert dae.snapshot_event_schedule() == valid

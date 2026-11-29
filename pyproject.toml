@@ -28,5 +28,9 @@ include = ["app*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+[tool.coverage.report]
+fail_under = 80
+precision = 2
+
 [tool.ruff.lint]
 select = ["F401", "F841"]

@@ -39,11 +39,10 @@ jobs:
         run: python -m ruff check .
 
       - name: Run tests with coverage baseline
-        # v0.3.6 Actions measured 60.71%; local Python 3.13 measured 60.50%.
-        # Keep a cross-environment regression margin until coverage improves.
+        # The project-wide floor is enforced locally and on both CI Python versions.
         run: >-
           python -m pytest tests examples/smart-warehouse-cell/test_archive_utils.py -q
           --cov=app
           --cov-report=term-missing
           --cov-report=xml
-          --cov-fail-under=60
+          --cov-fail-under=80
