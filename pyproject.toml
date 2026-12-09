@@ -15,7 +15,7 @@ dependencies = [
   "jaxonomy[fmu]==3.4.0",
   "sundials4py==7.9.0",
   "websockets>=17.1,<18",
-  "pydantic>=2.13.5,<3",
+  "pydantic>=2.14.4,<3",
 ]
 
 [project.optional-dependencies]
