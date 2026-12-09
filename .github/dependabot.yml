@@ -13,6 +13,21 @@ updates:
 
   - package-ecosystem: "pip"
     directory: "/"
+    versioning-strategy: increase
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+
+  # Current Executor releases are cut from this branch.
+  - package-ecosystem: "pip"
+    directory: "/"
+    target-branch: "feature/digital-twins"
+    versioning-strategy: increase
     schedule:
       interval: "weekly"
       day: "monday"
