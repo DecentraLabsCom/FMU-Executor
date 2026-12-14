@@ -1,5 +1,5 @@
 fastapi>=0.165.2,<1
 uvicorn[standard]>=0.55.0,<1
 fmpy==0.3.32
-websockets>=17.1,<18
+websockets>=17.4,<18
 pydantic>=2.14.4,<3
