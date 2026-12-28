@@ -9,7 +9,7 @@ description = "Shared FMI 2/3 Co-Simulation and FMI-LS-DAE executor for Decentra
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-  "fastapi>=0.141.1,<1",
+  "fastapi>=0.168.4,<1",
   "uvicorn[standard]>=0.58.0,<1",
   "fmpy==0.3.32",
   "jaxonomy[fmu]==3.7.0",
@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=9.2.0,<10", "pytest-cov>=7.1,<8", "httpx>=0.27,<1"]
-lint = ["ruff>=0.17.6,<1"]
+lint = ["ruff>=0.17.8,<1"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
