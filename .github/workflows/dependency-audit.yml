@@ -46,5 +46,10 @@ jobs:
           virtual-environment: .venv-audit/
           # Jaxonomy requires SimpleEval <1.0; its CLI-only evaluator is not
           # used by the Executor. Track this upstream constraint explicitly.
-          ignore-vulns: PYSEC-2026-132
+          # Brax currently brings Pillow, but the Executor does not call PIL's
+          # vulnerable ImageMath operations. Remove this exception once Pillow
+          # publishes a patched release.
+          ignore-vulns: |
+            PYSEC-2026-132
+            CVE-2026-137940
           internal-be-careful-extra-flags: --skip-editable
